@@ -219,7 +219,22 @@ class UsbFastbootClient(private val usbManager: UsbManager) {
 
     fun unlock(candidate: FastbootCandidate, key: String): FastbootUnlockResult = withSession(candidate) { session ->
         val variables = session.requireMotorola()
-        classifyUnlock(session.oem("unlock ${key.trim()}", UNLOCK_TIMEOUT_MS), detectPlatform(variables))
+        val platform = detectPlatform(variables)
+        val trimmedKey = key.trim()
+
+        // Newer devices reject "oem unlock" and require the custom_os_unlock sequence.
+        val first = session.oem("custom_os_unlock $trimmedKey", UNLOCK_TIMEOUT_MS)
+        val agree = session.oem("custom_os_lock_agree_to_limited_liability_clause", UNLOCK_TIMEOUT_MS)
+        val newResult = if (agree is Reply.Failure) {
+            classifyUnlock(first, platform)
+        } else {
+            classifyUnlock(session.oem("custom_os_unlock $trimmedKey", UNLOCK_TIMEOUT_MS), platform)
+        }
+        if (newResult !is FastbootUnlockResult.Failed) return@withSession newResult
+
+        // Older devices do not know custom_os_unlock; fall back to the legacy command.
+        val legacy = classifyUnlock(session.oem("unlock $trimmedKey", UNLOCK_TIMEOUT_MS), platform)
+        if (legacy is FastbootUnlockResult.Failed && legacy.message.contains("custom_os_unlock", ignoreCase = true)) newResult else legacy
     }
 
     private fun <T> withSession(candidate: FastbootCandidate, block: (Session) -> T): T {
